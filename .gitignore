@@ -23,3 +23,5 @@ venv/
 *.core
 rc-car-nav-device
 device-libs/
+
+.claude/

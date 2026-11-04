@@ -620,7 +620,10 @@ protected:
 
     static std::vector<std::thread> workerThreads;
 
-    uint16_t m_SeqID = 0; // Sequence ID for tracking command messages
+    uint8_t m_SeqID = 0; // Sequence ID for tracking command messages
+
+    std::vector<Msg::MessageCapsule<std::vector<char>>> mPendingSeqId; // Pending Pending command message
+    std::unordered_map<uint16_t, Msg::MessageCapsule<std::vector<char>>> m_AckMap; // Map of sequence IDs to acknowledgment messages
 private:
     std::thread thread;                                              // Main thread for the module's main processing loop
     std::thread m_TimerThread;                                       // This thread handles time-based events per object

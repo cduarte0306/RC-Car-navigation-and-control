@@ -382,6 +382,16 @@ namespace Msg {
             return m_AckRequested;
         }
 
+        /**
+         * @brief Get the sequence ID for which the reply is being sent. This can be used by command handlers to ensure that they are sending the reply back to the correct command that was received from the adapter.
+         * 
+         * @return uint16_t Sequence ID for which the reply is being sent
+         */
+        uint16_t getReplySeqID() const
+        {
+            return m_ReplySeqID;
+        }
+
     private:
         /**
          * @brief Sequence Identifier for this message
@@ -506,6 +516,7 @@ namespace Msg {
             return mStatus;
         }
 
+        int mAckSrc{-1};    // Source ID of the module that sent the acknowledgment
         int mReplyDestID;   // Module ID that expects the reply associated with this acknowledgment
         int mCommandID;     // Command ID for which this acknowledgment is being sent
         uint16_t mSeqID;    // Sequence ID for which the reply is being sent

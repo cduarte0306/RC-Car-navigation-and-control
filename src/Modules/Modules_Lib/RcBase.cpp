@@ -229,7 +229,7 @@ namespace Modules {
     {
         if (msg.size() < sizeof(BaseMsgHdr))
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message too small for header (size: %zu)\r\n", msg.size());
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message too small for header (size: %zu)\r\n", msg.size());
             return -1;
         }
 
@@ -239,11 +239,11 @@ namespace Modules {
         {
             return 0; // Null mode messages are only for pinging. Drop immediately
         }
-        uint16_t seqID = hdr->seqID;
 
+        uint16_t seqID = hdr->seqID;
         if (msg.size() < sizeof(BaseMsgHdr) + sizeof(ModMsgHdr))
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message too small for module header (size: %zu)\r\n", msg.size());
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message too small for module header (size: %zu)\r\n", msg.size());
             return -1;
         }
 
@@ -269,7 +269,7 @@ namespace Modules {
         auto it = CmdToAdapter.find(static_cast<ModuleDefs::DeviceType>(hdr->command));
         if (it == CmdToAdapter.end() || it->second == nullptr)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message with invalid/unbound command ID: %d\r\n", hdr->command);
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message with invalid/unbound command ID: %d\r\n", hdr->command);
             return -1;
         }
 
@@ -291,7 +291,7 @@ namespace Modules {
             {ModuleDefs::DeviceType::UpdaterModule,          "UpdaterModule"},
         };
 
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Dispatching message to module %s. SeqID: %d, Cmd: %d, Flag: %d, Payload size: %zu\r\n", 
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Dispatching message to module %s. SeqID: %d, Cmd: %d, Flag: %d, Payload size: %zu\r\n", 
                                     CmdToModuleName.at(static_cast<ModuleDefs::DeviceType>(hdr->command)).c_str(), 
                                     capsule.getSeqID(), capsule.getModCmd(), capsule.getDataField().u32, capsule.getData().size());
 
@@ -328,7 +328,7 @@ namespace Modules {
     {
         if (buffer.size() < sizeof(BaseMsgHdr))
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Buffer too small for BaseMsgHdr (size: %zu)\r\n", buffer.size());
+            mLogger->log(Logger::LOG_LVL_WARN, "Buffer too small for BaseMsgHdr (size: %zu)\r\n", buffer.size());
             return -1; // Buffer too small
         }
         std::memcpy(&hdr, buffer.data(), sizeof(BaseMsgHdr));
@@ -355,6 +355,7 @@ namespace Modules {
     {
         mLogger->log(Logger::LOG_LVL_DEBUG, "Sending message of size: %zu\r\n", msgData.size());
         Msg::MessageCapsule<std::vector<char>> capsule(m_SeqID ++, static_cast<uint8_t>(modID), 0, msgData, 0);
+        m_AckMap[capsule.getSeqID()] = capsule; // Store the capsule for potential acknowledgment handling
         CommsAdapter->dispatchCommand(capsule);
         return 0;
     }
@@ -362,8 +363,7 @@ namespace Modules {
     int Base::DoAck(bool status, const std::vector<char>& replyData)
     {
         // For now, we simply log the acknowledgment data. In a real implementation, this could involve more complex processing.
-        Logger* logger = Logger::getLoggerInst();
-        logger->log(Logger::LOG_LVL_DEBUG, "Submitting acknowledgment - Status: %s, Reply data size: %zu\r\n", 
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Submitting acknowledgment - Status: %s, Reply data size: %zu\r\n", 
                     status ? "Success" : "Failure", replyData.size());
         // Just cache for the OnModuleMsgReceived to pick it up
         Msg::MessageAck<std::vector<char>> ack(status, replyData); // Assuming commandID and seqID are 0 for now
@@ -388,7 +388,7 @@ namespace Modules {
             {ModuleDefs::DeviceType::CameraControllerModule, "CameraControllerModule"},
             {ModuleDefs::DeviceType::UpdaterModule,          "UpdaterModule"},
         };
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Receveied @module %s. Msg source: %s, SeqID: %d, Cmd: %d, Flag: %d, Payload size: %zu\r\n", 
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Msg @ module %s. Msg source: %s, SeqID: %d, Cmd: %d, Flag: %d, Payload size: %zu\r\n", 
                                     CmdToModuleName.at(static_cast<ModuleDefs::DeviceType>(moduleID)).c_str(), 
                                     CmdToModuleName.at(static_cast<ModuleDefs::DeviceType>(capsule.getSource())).c_str(),
                                     capsule.getSeqID(), capsule.getModCmd(), capsule.getDataField().u32, payload.size());
@@ -401,14 +401,14 @@ namespace Modules {
         // Compatibility fallback for legacy payloads that still embed ModMsgHdr in data.
         if (it == m_CommandHandlers.end())
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Unknown command received: %d\r\n", commandId);
+            mLogger->log(Logger::LOG_LVL_ERROR, "Unknown command received: %d\r\n", commandId);
             return -1;
         }
 
         // Catch null commands meant for pinging
         if (it == m_CommandHandlers.end())
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Received null/ping command. No action taken.\r\n");
+            mLogger->log(Logger::LOG_LVL_DEBUG, "Received null/ping command. No action taken.\r\n");
             return 0;
         }
 
@@ -420,11 +420,11 @@ namespace Modules {
             ack.mCommandID   = commandId;
             ack.mSeqID       = capsule.getSeqID();
             ack.mReplyDestID = capsule.getSource();
+            ack.mAckSrc      = static_cast<int>(moduleID);
             DoReply(ack);
         }
 
         m_AckCache.clear(); // Clear any pending ack payload after command completion.
-
         return 0;
     }
 
@@ -449,11 +449,11 @@ namespace Modules {
         auto it = CmdToAdapter.find(static_cast<ModuleDefs::DeviceType>(ack.mReplyDestID));
         if (it == CmdToAdapter.end() || it->second == nullptr)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message with invalid/unbound command ID: %d\r\n", ack.mReplyDestID);
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message with invalid/unbound command ID: %d\r\n", ack.mReplyDestID);
             return -1;
         }
 
-        logger->log(Logger::LOG_LVL_DEBUG, "Submitting reply - Command ID: %d, Seq ID: %d, Status: %s, Reply data size: %zu\r\n", 
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Submitting reply - Command ID: %d, Seq ID: %d, Status: %s, Reply data size: %zu\r\n", 
             ack.mCommandID, ack.mSeqID, ack.GetStatus() ? "Success" : "Failure", ack.mReplyData.size());
         return it->second->ConnectedModuleReply(ack);
     }
@@ -464,27 +464,22 @@ namespace Modules {
         // we define a payload
         if (buffer.size() < sizeof(BaseMsgHdr))
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message too small for header + payload (size: %zu)\r\n", buffer.size());
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message too small for header + payload (size: %zu)\r\n", buffer.size());
             return -1; // Buffer too small for header + payload
         }
 
         if (buffer.size() < sizeof(BaseMsgHdr) + sizeof(ModMsgHdr))
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_WARN, "Received message too small for module header + payload (size: %zu)\r\n", buffer.size());
+            mLogger->log(Logger::LOG_LVL_WARN, "Received message too small for module header + payload (size: %zu)\r\n", buffer.size());
             return -1;
         }
 
         int ret = 0;
-        BaseMsgHdr* hdr = reinterpret_cast<BaseMsgHdr*>(buffer.data());
-
+        BaseMsgHdr* hdr   = reinterpret_cast<BaseMsgHdr*>(buffer.data());
         ModMsgHdr* modHdr = reinterpret_cast<ModMsgHdr*>(buffer.data() + sizeof(BaseMsgHdr));
         uint8_t modCmd = static_cast<uint8_t>(modHdr->cmd);
-        val_type_t modData = modHdr->data;
-
         std::vector<char> payload(buffer.begin() + sizeof(BaseMsgHdr) + sizeof(ModMsgHdr), buffer.end());
-
-        uint16_t seqId = hdr->seqID;
-        Msg::MessageCapsule<std::vector<char>> capsule(seqId, hdr->command, modCmd, modData, std::move(payload), srcId);
+        Msg::MessageCapsule<std::vector<char>> capsule(hdr->seqID, hdr->command, modCmd, modHdr->data, std::move(payload), srcId);
 
          // Extract the payload based on the payload length in the header
         ret = OnModuleMsgReceived(capsule);

@@ -67,6 +67,13 @@ protected:
     virtual void OnTimer(void) override;
 
     /**
+     * @brief Handle the reply from the module after a command has been sent. This function is called when a reply is received from the module, allowing the updater to process the acknowledgment and take appropriate actions based on the reply.
+     * 
+     * @return int Error code indicating success or failure of the reply handling process
+     */
+    virtual int OnReply(Msg::MessageAck<std::vector<char>>& ack) override;
+
+    /**
      * @brief Handle the request for firmware revision command, which involves responding with the current firmware version of the updater module
      * 
      * @param payload Command payload containing any necessary information for requesting the firmware revision

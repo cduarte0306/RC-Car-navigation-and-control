@@ -67,7 +67,7 @@ int Updater::init(void)
     (getName(), WebAppIface::UPDATER_APP_PORT, 0, true);
     if (!m_updaterServerAdapter)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to create network adapter for internal updater server\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to create network adapter for internal updater server\r\n");
         return -1;
     }
 
@@ -92,7 +92,7 @@ void Updater::reqRevHandler(val_type_t val, const std::vector<char>& payload)
     (void)payload;
 
     // Respond with the current firmware revision of the updater module
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Request for firmware revision received\r\n");
+    mLogger->log(Logger::LOG_LVL_INFO, "Request for firmware revision received\r\n");
     std::string rev = Utils::GetOEVersion();
     std::vector<char> response(rev.begin(), rev.end());
     Base::DoAck(true, response);
@@ -155,7 +155,7 @@ void Updater::initUpdateHandler(val_type_t val, const std::vector<char>& payload
 
     if (m_fwFileAdapter.get() != nullptr)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Closing existing network adapter for firmware file transfers\r\n");
+        mLogger->log(Logger::LOG_LVL_INFO, "Closing existing network adapter for firmware file transfers\r\n");
         m_fwFileAdapter->closeSocket();
         m_fwFileAdapter.reset();
     }
@@ -167,7 +167,7 @@ void Updater::initUpdateHandler(val_type_t val, const std::vector<char>& payload
             (getName(), 0, 0);
         if (!m_fwFileAdapter)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to create network adapter for firmware file transfers\r\n");
+            mLogger->log(Logger::LOG_LVL_ERROR, "Failed to create network adapter for firmware file transfers\r\n");
             updateFile.close();
             lockFile.close();
             Base::DoAck(false, {});
@@ -176,7 +176,7 @@ void Updater::initUpdateHandler(val_type_t val, const std::vector<char>& payload
         m_fwFileAdapter->onConnected = [this]()
         {
             // Simulate the enter key press to show the invitation prompt
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Firmware file transfer network adapter connected\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "Firmware file transfer network adapter connected\r\n");
         };
         m_fwFileAdapter->setParent(this->getName());
         this->CommsAdapter->startReceive(
@@ -188,7 +188,7 @@ void Updater::initUpdateHandler(val_type_t val, const std::vector<char>& payload
     m_UpdateStopped.store(false);  // Reset the update stopped flag
     m_UpdateInProgCtr = 0;  // Reset the update in progress counter
     m_UpdateInProgress.store(true);
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Initializing update file with name: %s\r\n", fileName.c_str());
+    mLogger->log(Logger::LOG_LVL_INFO, "Initializing update file with name: %s\r\n", fileName.c_str());
     Base::DoAck(true, m_fwFileAdapter->getPreferredSrcPort());
 }
 
@@ -203,17 +203,22 @@ void Updater::uploadFirmwareDataHandler(val_type_t val, const std::vector<char>&
         CFile file(path.c_str(), "rw");
         if (!file.isOpen())
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to open firmware file for writing: %s\r\n", path.c_str());
+            mLogger->log(Logger::LOG_LVL_ERROR, "Failed to open firmware file for writing: %s\r\n", path.c_str());
             Base::DoAck(false, {});
             return;
         }
-
-        // Forwards to the motor controller
-        
+        std::vector<char> data(j["data"].get<std::string>().begin(), j["data"].get<std::string>().end());
+        size_t bytesWritten = file.write(data);
+        if (bytesWritten != data.size())
+        {
+            mLogger->log(Logger::LOG_LVL_ERROR, "Failed to write all firmware data to file: %s. Written: %zu, Expected: %zu\r\n", path.c_str(), bytesWritten, data.size());
+            Base::DoAck(false, {});
+            return;
+        }
     }
     else
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Missing 'path' field in firmware upload command\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Missing 'path' field in firmware upload command\r\n");
         Base::DoAck(false, {});
         return;
     }
@@ -224,8 +229,6 @@ void Updater::uploadFirmwareDataHandler(val_type_t val, const std::vector<char>&
 void Updater::installFirmwareHandler(val_type_t val, const std::vector<char>& payload)
 {
     (void) val;
-    (void) payload;
-
     m_UpdateInProgCtr = 0;  // Reset the update in progress counter
 
     using json = nlohmann::json;
@@ -235,13 +238,23 @@ void Updater::installFirmwareHandler(val_type_t val, const std::vector<char>& pa
         {"file_path", updateFile.getFilePath() }
     };
 
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Firmware installation status: %s\r\n", j.dump().c_str());
-    m_updaterServerAdapter->dispatchUpdater(j);
+    if (val.u8)  // If the server sets val, this is meant for the motor controller
     {
-        std::lock_guard<std::mutex> lock(m_CondMutex);
-        m_StatusCv.notify_all();
+        mLogger->log(Logger::LOG_LVL_INFO, "Forwarding firmware installation command to motor controller\r\n");
+        Base::DoSendMsg(payload, ModuleDefs::DeviceType::MotorControllerModule, {});
+        Base::DoAck(true, {});
+        return;
     }
-    Base::DoAck(true, {});
+    else
+    {
+        mLogger->log(Logger::LOG_LVL_INFO, "Firmware installation status: %s\r\n", j.dump().c_str());
+        m_updaterServerAdapter->dispatchUpdater(j);
+        {
+            std::lock_guard<std::mutex> lock(m_CondMutex);
+            m_StatusCv.notify_all();
+        }
+        Base::DoAck(true, {});
+    }
 }
 
 void Updater::queryUpdateStatusHandler(val_type_t val, const std::vector<char>& payload)
@@ -262,7 +275,7 @@ void Updater::finalizeUpdateHandler(val_type_t val, const std::vector<char>& pay
 
     m_UpdateInProgCtr = UPDATE_PROG_TIMEOUT;  // Reset the update in progress counter
 
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Finalizing firmware installation\r\n");
+    mLogger->log(Logger::LOG_LVL_INFO, "Finalizing firmware installation\r\n");
     // Perform any necessary finalization steps after a successful firmware installation
     // For example, reboot the system or clean up temporary files
     if (updateFile.isOpen())
@@ -270,11 +283,11 @@ void Updater::finalizeUpdateHandler(val_type_t val, const std::vector<char>& pay
         std::string filePath = updateFile.getFilePath();
         if (updateFile.remove() < 0)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to remove update file: %s\r\n", filePath.c_str());
+            mLogger->log(Logger::LOG_LVL_ERROR, "Failed to remove update file: %s\r\n", filePath.c_str());
             Base::DoAck(false, {});
             return;
         }
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Update file closed\r\n");
+        mLogger->log(Logger::LOG_LVL_INFO, "Update file closed\r\n");
     }
 
     // Set the reset flag
@@ -287,7 +300,7 @@ void Updater::OnUpdateServerCleanStateHandler(val_type_t val, const std::vector<
 {
     (void) val;
     (void) payload;
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Update server received clean state command\r\n");
+    mLogger->log(Logger::LOG_LVL_INFO, "Update server received clean state command\r\n");
 
     m_UpdateStopped.store(true);  // Set the update stopped flag
     m_InstallProgress = 0;  // Reset installation progress
@@ -296,24 +309,24 @@ void Updater::OnUpdateServerCleanStateHandler(val_type_t val, const std::vector<
     // Perform necessary cleanup and reset the updater state
     if (updateFile.isOpen())
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Removing update file: %s\r\n", updateFile.getFilePath().c_str());
+        mLogger->log(Logger::LOG_LVL_INFO, "Removing update file: %s\r\n", updateFile.getFilePath().c_str());
         updateFile.remove();
     }
 
     if (lockFile.isOpen())
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Removing lock file\r\n");
+        mLogger->log(Logger::LOG_LVL_INFO, "Removing lock file\r\n");
         lockFile.remove();
     }
 
     if (m_fwFileAdapter)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Closing and removing firmware file adapter\r\n");
+        mLogger->log(Logger::LOG_LVL_INFO, "Closing and removing firmware file adapter\r\n");
         m_fwFileAdapter.reset();
     }
     else
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Firmware file adapter is already closed\r\n");
+        mLogger->log(Logger::LOG_LVL_INFO, "Firmware file adapter is already closed\r\n");
     }
     Base::DoAck(true, {});
 }
@@ -326,15 +339,15 @@ void Updater::OnFileWrite(std::vector<char>& data)
     }
 
     m_UpdateInProgCtr = 0;  // Reset the update in progress counter
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Firmware data chunk written of size: %zu\r\n", data.size());
+    mLogger->log(Logger::LOG_LVL_DEBUG, "Firmware data chunk written of size: %zu\r\n", data.size());
     std::vector<uint8_t> firmwareData(data.begin(), data.end());
     if(updateFile.write(data))
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Firmware data chunk written successfully\r\n");
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Firmware data chunk written successfully\r\n");
     }
     else
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to write firmware data chunk\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to write firmware data chunk\r\n");
     }
 }
 
@@ -344,20 +357,20 @@ int Updater::OnUpdateServerDoorBell(const nlohmann::json& j)
 
     try
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Update server received doorbell signal of size: %zu\r\n", j.size());
+        mLogger->log(Logger::LOG_LVL_INFO, "Update server received doorbell signal of size: %zu\r\n", j.size());
         if (j.contains("status"))
         {
             std::lock_guard<std::mutex> lock(m_StatusMutex);
             if (!j["status"].get<bool>())
             {
-                Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Update server reported an error during firmware installation\r\n");
+                mLogger->log(Logger::LOG_LVL_ERROR, "Update server reported an error during firmware installation\r\n");
                 m_InstallState = false;
             }
         }
 
         if (!m_InstallState)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Firmware installation failed. Please check the update server logs for details.\r\n");
+            mLogger->log(Logger::LOG_LVL_ERROR, "Firmware installation failed. Please check the update server logs for details.\r\n");
             return -1;
         }
 
@@ -365,12 +378,12 @@ int Updater::OnUpdateServerDoorBell(const nlohmann::json& j)
         {
             std::lock_guard<std::mutex> lock(m_StatusMutex);
             m_InstallProgress = j["percentage"].get<int>();
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Update progress: %d%%\r\n", m_InstallProgress);
+            mLogger->log(Logger::LOG_LVL_DEBUG, "Update progress: %d%%\r\n", m_InstallProgress);
         }
     }
     catch (const std::exception& e)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to process update server doorbell signal: %s\r\n", e.what());
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to process update server doorbell signal: %s\r\n", e.what());
         return -1;
     }
     return 0;
@@ -380,14 +393,14 @@ int Updater::OnWebAppDoorBell(const nlohmann::json& data)
 {
     if (data.contains("ping"))
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_DEBUG, "Received ping from web app\r\n");
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Received ping from web app\r\n");
         CommsAdapter->RefreshConnectionState();
     }
     else if (data.contains("status"))
     {
         if (data["status"].get<bool>())
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Web app reported update in progress\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "Web app reported update in progress\r\n");
             m_UpdateInProgress.store(true);
 
             // Blocks updates coming from the host
@@ -395,7 +408,7 @@ int Updater::OnWebAppDoorBell(const nlohmann::json& data)
         }
         else
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Web app reported update ended\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "Web app reported update ended\r\n");
             m_UpdateInProgress.store(false);
         }
     }
@@ -406,34 +419,34 @@ int Updater::OnWebAppDoorBell(const nlohmann::json& data)
 void Updater::DoCommandWindDown(void)
 {
     std::lock_guard<std::mutex> lock(m_StatusMutex);
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Performing wind down operations for the updater module\r\n");
+    mLogger->log(Logger::LOG_LVL_INFO, "Performing wind down operations for the updater module\r\n");
     // Stop motors
     if (motorAdapter && motorAdapter->stopCmd() < 0)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to stop motors during wind down\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to stop motors during wind down\r\n");
     }
 
     // Close camera connections
     if (CameraAdapter && CameraAdapter->stopCmd() < 0)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to close camera connections during wind down\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to close camera connections during wind down\r\n");
     }
 }
 
 void Updater::DoCommandWindUp(void)
 {
     std::lock_guard<std::mutex> lock(m_StatusMutex);
-    Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Performing wind up operations for the updater module\r\n");
+    mLogger->log(Logger::LOG_LVL_INFO, "Performing wind up operations for the updater module\r\n");
     // Start motors
     if (motorAdapter && motorAdapter->startCmd() < 0)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to start motors during wind up\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to start motors during wind up\r\n");
     }
 
     // Re-establish camera connections
     if (CameraAdapter && CameraAdapter->startCmd() < 0)
     {
-        Logger::getLoggerInst()->log(Logger::LOG_LVL_ERROR, "Failed to re-establish camera connections during wind up\r\n");
+        mLogger->log(Logger::LOG_LVL_ERROR, "Failed to re-establish camera connections during wind up\r\n");
     }
 }
 
@@ -445,13 +458,13 @@ void Updater::OnTimer()
     {
         if (!once)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Updater timer callback: Resetting system after update\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "Updater timer callback: Resetting system after update\r\n");
             once = true;
         }
         // Perform system reset or reboot here
         if (counter == 0)
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "System reset now\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "System reset now\r\n");
             // Perform system reset or reboot here
             std::system("reboot");
             m_DoReset.store(true);  // Reset the flag after handling
@@ -466,7 +479,7 @@ void Updater::OnTimer()
     {
         if (lockFile.isOpen())
         {
-            Logger::getLoggerInst()->log(Logger::LOG_LVL_INFO, "Update in progress timeout reached. Closing lock file.\r\n");
+            mLogger->log(Logger::LOG_LVL_INFO, "Update in progress timeout reached. Closing lock file.\r\n");
             lockFile.close();
         }
     }
@@ -474,6 +487,37 @@ void Updater::OnTimer()
     {
         m_UpdateInProgCtr ++;
     }
+}
+
+int Updater::OnReply(Msg::MessageAck<std::vector<char>>& ack)
+{
+    mLogger->log(Logger::LOG_LVL_DEBUG, "Updater received reply for Command ID: %d, Seq ID: %d\r\n",
+                                ack.mCommandID, ack.mSeqID);
+    if (mPendingSeqId.empty())
+    {
+        mLogger->log(Logger::LOG_LVL_WARN, "No pending sequence IDs to match the reply\r\n");
+        return -1;
+    }
+
+    auto it = m_AckMap.find(ack.mSeqID);
+    if (it != m_AckMap.end())
+    {
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Matched reply with pending command. Command ID: %d, Seq ID: %d\r\n",
+                                    ack.mCommandID, ack.mSeqID);
+        m_AckMap.erase(it);  // Remove the matched entry from the acknowledgment map
+        ModuleDefs::DeviceType srcId = static_cast<ModuleDefs::DeviceType>(ack.mAckSrc);
+        switch (srcId)
+        {
+            case ModuleDefs::DeviceType::MotorControllerModule:
+                
+                break;
+            
+            default:
+                mLogger->log(Logger::LOG_LVL_WARN, "Unhandled device type in reply: %d\r\n", srcId);
+                break;
+        }
+    }
+    return 0;
 }
 
 void Updater::mainProc()
