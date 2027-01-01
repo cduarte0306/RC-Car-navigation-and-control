@@ -360,6 +360,14 @@ namespace Modules {
         return 0;
     }
 
+    void Base::DoForwardMsg(ModuleDefs::DeviceType modID, const std::vector<char>& msgData, val_type_t data)
+    {
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Forwarding message of size: %zu\r\n", msgData.size());
+        Msg::MessageCapsule<std::vector<char>> capsule(m_SeqID ++, static_cast<uint8_t>(modID), 0, msgData, 0);
+        m_AckMap[capsule.getSeqID()] = capsule;
+        m_FwdCache.push_back(capsule); // Store the capsule for potential acknowledgment handling
+    }
+
     int Base::DoAck(bool status, const std::vector<char>& replyData)
     {
         // For now, we simply log the acknowledgment data. In a real implementation, this could involve more complex processing.
@@ -413,26 +421,62 @@ namespace Modules {
         }
 
         m_AckCache.clear();
+        m_FwdCache.clear();
         it->second(commandData, extraPayload);
-        if (m_AckCache.size() && capsule.isAckRequested())
+        if (capsule.isAckRequested())
         {
-            Msg::MessageAck<std::vector<char>>& ack = m_AckCache.front();
-            ack.mCommandID   = commandId;
-            ack.mSeqID       = capsule.getSeqID();
-            ack.mReplyDestID = capsule.getSource();
-            ack.mAckSrc      = static_cast<int>(moduleID);
-            DoReply(ack);
+            if (m_FwdCache.size())
+            {
+                Msg::MessageCapsule<std::vector<char>>& fwdCapsule = m_FwdCache.front();
+                fwdCapsule.setMsgCapsule(capsule); // Set the original capsule for forwarding
+                DoForward(fwdCapsule);
+                m_FwdCache.clear();
+            }
+            else if (m_AckCache.size())
+            {
+                Msg::MessageAck<std::vector<char>>& ack = m_AckCache.front();
+                ack.mCommandID   = commandId;
+                ack.mSeqID       = capsule.getSeqID();
+                ack.mReplyDestID = capsule.getSource();
+                ack.mAckSrc      = static_cast<int>(moduleID);
+                DoReply(ack);
+            }
         }
 
-        m_AckCache.clear(); // Clear any pending ack payload after command completion.
+        m_AckCache.clear();
         return 0;
+    }
+
+    void Base::DoForward(Msg::MessageCapsule<std::vector<char>>& capsule)
+    {
+        mLogger->log(Logger::LOG_LVL_DEBUG, "Forwarding message - SeqID: %d, Cmd: %d, Flag: %d, Payload size: %zu\r\n", 
+                    capsule.getSeqID(), capsule.getModCmd(), capsule.getDataField().u32, capsule.getData().size());
+        const std::unordered_map<
+            ModuleDefs::DeviceType, Adapter::AdapterBase*
+        > CmdToAdapter = {
+            {ModuleDefs::DeviceType::NullModule,             nullptr},
+            {ModuleDefs::DeviceType::CommsModule,            CommsAdapter.get()},
+            {ModuleDefs::DeviceType::CliModule,              &CliAdapter},
+            {ModuleDefs::DeviceType::TelemetryModule,        TlmAdapter.get()},
+            {ModuleDefs::DeviceType::MotorControllerModule,  motorAdapter.get()},
+            {ModuleDefs::DeviceType::CameraControllerModule, CameraAdapter.get()},
+            {ModuleDefs::DeviceType::UpdaterModule,          UpdateAdapter.get()},
+        };
+
+        // The forwarded capsule's command field holds the destination module (see DoForwardMsg)
+        auto it = CmdToAdapter.find(static_cast<ModuleDefs::DeviceType>(capsule.getCommand()));
+        if (it == CmdToAdapter.end() || it->second == nullptr)
+        {
+            mLogger->log(Logger::LOG_LVL_WARN, "Cannot forward message to unbound module ID: %d\r\n", capsule.getCommand());
+            return;
+        }
+
+        it->second->dispatchCommand(capsule);
     }
 
     int Base::DoReply(Msg::MessageAck<std::vector<char>>& ack)
     {
         // In a real implementation, this would involve sending the acknowledgment back to the sender module thread. For now, we simply log the acknowledgment data.
-        Logger* logger = Logger::getLoggerInst();
-
         // Route the Ack to the adapter
         const std::unordered_map<
             ModuleDefs::DeviceType, Adapter::AdapterBase*
@@ -481,7 +525,7 @@ namespace Modules {
         std::vector<char> payload(buffer.begin() + sizeof(BaseMsgHdr) + sizeof(ModMsgHdr), buffer.end());
         Msg::MessageCapsule<std::vector<char>> capsule(hdr->seqID, hdr->command, modCmd, modHdr->data, std::move(payload), srcId);
 
-         // Extract the payload based on the payload length in the header
+        // Extract the payload based on the payload length in the header
         ret = OnModuleMsgReceived(capsule);
         if (capsule.isReplyPresent())
         {

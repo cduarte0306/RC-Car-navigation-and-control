@@ -535,7 +535,7 @@ void StereoCam::streamProducer(CamIdx idx, Msg::CircularBuffer<FrameObject>& pro
 
 void StereoCam::streamConsumer()
 {
-    const uint64_t THRESH_NS = 10ULL * 1000 * 1000; // 10 ms
+    const uint64_t THRESH_NS = 60ULL * 1000 * 1000; // 10 ms
     static std::chrono::steady_clock::time_point timeLast = std::chrono::steady_clock::now();
 
     // Release producers at (nearly) the same time

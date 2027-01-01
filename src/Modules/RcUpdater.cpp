@@ -242,7 +242,6 @@ void Updater::installFirmwareHandler(val_type_t val, const std::vector<char>& pa
     {
         mLogger->log(Logger::LOG_LVL_INFO, "Forwarding firmware installation command to motor controller\r\n");
         Base::DoSendMsg(payload, ModuleDefs::DeviceType::MotorControllerModule, {});
-        Base::DoAck(true, {});
         return;
     }
     else

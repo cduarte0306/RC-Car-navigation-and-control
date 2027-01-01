@@ -202,8 +202,13 @@ namespace Msg {
         }
     };
 
+    class MessageCapsuleBase {
+    public:
+        virtual ~MessageCapsuleBase() = default;
+    };
+
     template<typename T, typename StorageT = DefaultCapsuleStorage<T>>
-    class MessageCapsule {
+    class MessageCapsule : public MessageCapsuleBase {
     public:
         using storage_type = StorageT;
 
@@ -392,6 +397,21 @@ namespace Msg {
             return m_ReplySeqID;
         }
 
+        /**
+         * @brief Get the pointer to the forwarded capsule, if any. This can be used by command handlers to access the original message capsule that is associated with the forward being sent to the adapter.
+         * 
+         * @return MessageCapsuleBase* Pointer to the forwarded capsule, or nullptr if no forwarded capsule is associated
+         */
+        MessageCapsuleBase* getFwdCapsule() const
+        {
+            return m_FwdCapsule;
+        }
+
+        void setMsgCapsule(MessageCapsuleBase& capsule)
+        {
+            m_FwdCapsule = &capsule;
+        }
+
     private:
         /**
          * @brief Sequence Identifier for this message
@@ -458,6 +478,8 @@ namespace Msg {
         bool m_ReplyPresent = false; // Flag to indicate if a reply has already been sent for this message
 
         bool m_AckRequested = false; // Flag to indicate if acknowledgment was requested for this message
+
+        MessageCapsuleBase* m_FwdCapsule = nullptr; // Pointer to the forwarded capsule, if any
     };
 
     template<typename T>

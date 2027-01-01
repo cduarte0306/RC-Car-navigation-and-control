@@ -499,6 +499,14 @@ protected:
     int DoSendMsg(const std::vector<char>& msgData, ModuleDefs::DeviceType modID=ModuleDefs::DeviceType::CommsModule, val_type_t data={0});
 
     /**
+     * @brief Forward a message to the specified module without any additional processing. This is typically used for messages that do not 
+     * require acknowledgment or special handling, allowing them to be sent directly to the target module. The module is expected to reply
+     * to the sender module thread with an acknowledgment if necessary.
+     *
+     */
+    void DoForwardMsg(ModuleDefs::DeviceType modID, const std::vector<char>& msgData, val_type_t data={0});
+
+    /**
      * @brief Send a message to the specified module with a templated payload.
      * 
      * @tparam T Type of the payload
@@ -538,6 +546,14 @@ protected:
      * @return int Error code indicating success or failure of the acknowledgment submission process
      */
     int DoReply(Msg::MessageAck<std::vector<char>>& ack);
+
+    /**
+     * @brief Forward a message to the specified module without any additional processing. This is typically used for messages that do not 
+     * require acknowledgment or special handling, allowing them to be sent directly to the target module. The module is expected to reply
+     * to the sender module thread with an acknowledgment if necessary.
+     *
+     */
+    void DoForward(Msg::MessageCapsule<std::vector<char>>& capsule);
 
     /**
      * @brief Logger pointer
@@ -628,6 +644,7 @@ private:
     std::thread thread;                                              // Main thread for the module's main processing loop
     std::thread m_TimerThread;                                       // This thread handles time-based events per object
     std::vector<Msg::MessageAck<std::vector<char>>> m_AckCache;      // Cache for command acknowledgments
+    std::vector<Msg::MessageCapsule<std::vector<char>>> m_FwdCache;  // Cache for forwarded command acknowledgments
 
     size_t m_PayloadOffset = 0; // Default payload offset is 0, can be set by derived classes if needed
 
